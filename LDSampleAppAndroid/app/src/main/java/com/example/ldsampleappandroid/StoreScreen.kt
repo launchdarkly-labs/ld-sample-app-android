@@ -1,13 +1,15 @@
 // ToggleWear Mini: the screen.
 //
 // These functions only show the values in the Store. There are no
-// LaunchDarkly calls in this file. Compose draws a part of the screen again
+// LaunchDarkly calls in this file. The "Add to cart" buttons call
+// addToCart() in Store.kt. Compose draws a part of the screen again
 // when a Store value it uses changes, so the screen updates as soon as a
 // flag changes.
 
 package com.example.ldsampleappandroid
 
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -35,6 +37,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -64,7 +67,6 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -109,7 +111,7 @@ fun StoreScreen(store: Store) {
                 Panel(background = Lime, modifier = Modifier.testTag("early-access")) {
                     Eyebrow("Early access")
                     Heading("The new drop, before everyone else.")
-                    ProductGrid(store.products.filter { it.earlyAccess })
+                    ProductGrid(store.products.filter { it.earlyAccess }, store::addToCart)
                 }
             }
 
@@ -119,7 +121,7 @@ fun StoreScreen(store: Store) {
                 modifier = Modifier.onGloballyPositioned { bestSellersTop = it.positionInParent().y.toInt() },
             ) {
                 Heading("Best sellers")
-                ProductGrid(store.products)
+                ProductGrid(store.products, store::addToCart)
             }
 
             UnderTheHood(store)
@@ -269,7 +271,7 @@ fun Hero(shopSwag: () -> Unit) {
 
 // As many columns as fit, each at least 140 wide.
 @Composable
-fun ProductGrid(products: List<Product>) {
+fun ProductGrid(products: List<Product>, addToCart: (Product) -> Unit) {
     BoxWithConstraints {
         val columns = ((maxWidth + 20.dp) / (140.dp + 20.dp)).toInt().coerceAtLeast(1)
 
@@ -277,7 +279,7 @@ fun ProductGrid(products: List<Product>) {
             for (row in products.chunked(columns)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
                     for (product in row) {
-                        ProductCard(product, Modifier.weight(1f))
+                        ProductCard(product, addToCart, Modifier.weight(1f))
                     }
                     // Keep the cards the same width when the last row is not full.
                     repeat(columns - row.size) {
@@ -290,7 +292,7 @@ fun ProductGrid(products: List<Product>) {
 }
 
 @Composable
-fun ProductCard(product: Product, modifier: Modifier = Modifier) {
+fun ProductCard(product: Product, addToCart: (Product) -> Unit, modifier: Modifier = Modifier) {
     Column(
         verticalArrangement = Arrangement.spacedBy(4.dp),
         // Screen readers read the card as one item.
@@ -329,6 +331,17 @@ fun ProductCard(product: Product, modifier: Modifier = Modifier) {
         } else {
             Text("\$${product.price} USD", fontSize = 15.sp)
         }
+
+        // addToCart() is in Store.kt.
+        OutlinedButton(
+            onClick = { addToCart(product) },
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.dp, Ink),
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = Ink),
+            modifier = Modifier.padding(top = 6.dp),
+        ) {
+            Text("Add to cart", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        }
     }
 }
 
@@ -348,10 +361,10 @@ fun UnderTheHood(store: Store) {
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 SubHeading("Flags")
-                FlagRow("Flag key", "Value", "Evaluated in", FontWeight.Bold)
-                FlagRow("announcementOffer", store.announcementOffer, "App (Kotlin)", tag = "flag-announcementOffer")
-                FlagRow("earlyAccessDrop", store.earlyAccessDrop.toString(), "App (Kotlin)", tag = "flag-earlyAccessDrop")
-                FlagRow("memberPricing", store.memberPricing.toString(), "App (Kotlin)", tag = "flag-memberPricing")
+                FlagRow("Flag key", "Value", "Reason", FontWeight.Bold)
+                for (flag in store.flags) {
+                    FlagRow(flag.key, flag.value, flag.reason, tag = "flag-${flag.key}")
+                }
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.testTag("change-log")) {
@@ -364,12 +377,23 @@ fun UnderTheHood(store: Store) {
                     color = MutedText,
                 )
             }
+
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.testTag("event-log")) {
+                SubHeading("Custom event log")
+                for (line in store.eventLog) {
+                    Code(line)
+                }
+                Code(
+                    text = "Add something to your cart, and the event sent to LaunchDarkly shows up here.",
+                    color = MutedText,
+                )
+            }
         }
     }
 }
 
 @Composable
-fun FlagRow(key: String, value: String, evaluatedIn: String, weight: FontWeight = FontWeight.Normal, tag: String = "") {
+fun FlagRow(key: String, value: String, reason: String, weight: FontWeight = FontWeight.Normal, tag: String = "") {
     Row(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         // Screen readers read the row as one item.
@@ -377,15 +401,17 @@ fun FlagRow(key: String, value: String, evaluatedIn: String, weight: FontWeight 
             .semantics(mergeDescendants = true) {}
             .testTag(tag),
     ) {
-        // Each column is as wide as its longest text needs.
-        for ((text, width) in listOf(key to 17f, value to 20f, evaluatedIn to 12f)) {
+        // Each column is as wide as its longest text needs. On a narrow
+        // screen, a long text goes onto a second line. The letters have no
+        // extra space between them, so the three columns fit on a phone.
+        for ((text, width) in listOf(key to 17f, value to 20f, reason to 22f)) {
             Text(
                 text = text,
                 fontSize = 9.sp,
                 fontFamily = FontFamily.Monospace,
+                lineHeight = 12.sp,
+                letterSpacing = 0.sp,
                 fontWeight = weight,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(width),
             )
         }

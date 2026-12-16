@@ -5,6 +5,8 @@
 //   2. Listening for flag changes          -> observeFlags()
 //   3. Reading flag values                 -> showAnnouncement(), showEarlyAccess(), showProducts()
 //   4. Switching to a different context    -> switchShopper()
+//   5. Finding out why a flag has its value -> showFlags(), describeReason()
+//   6. Sending a custom event              -> addToCart()
 
 package com.example.ldsampleappandroid
 
@@ -16,6 +18,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.launchdarkly.sdk.EvaluationReason
 import com.launchdarkly.sdk.LDContext
 import com.launchdarkly.sdk.LDValue
 import com.launchdarkly.sdk.android.LDClient
@@ -47,6 +50,9 @@ data class Product(
     val earlyAccess: Boolean,
     val memberPrice: Int? = null,    // null when there is no member price
 )
+
+// One row of the flag table.
+data class FlagRow(val key: String, val value: String, val reason: String)
 
 // The people you can "shop as". The first one (Guest) starts selected.
 val SHOPPERS = listOf(
@@ -99,7 +105,18 @@ class Store {
     var products by mutableStateOf(PRODUCTS)
 
     var context by mutableStateOf("")                 // the current context, as JSON
+
+    // The rows of the flag table. They start with the fallback values.
+    var flags by mutableStateOf(
+        listOf(
+            FlagRow("announcementOffer", "free-shipping", ""),
+            FlagRow("earlyAccessDrop", "false", ""),
+            FlagRow("memberPricing", "false", ""),
+        ),
+    )
+
     val changeLog = mutableStateListOf<String>()      // newest first
+    val eventLog = mutableStateListOf<String>()       // newest first
 
     // The flag values we saw last, for the change log.
     private val lastValues = mutableMapOf<String, LDValue>()
@@ -115,9 +132,13 @@ class Store {
         ldClient.registerFeatureFlagListener("memberPricing") { showProducts() }
 
         // This listener hears about every flag change. We use it for the
-        // log, which starts from the values the flags have now.
+        // flag table and the log. The log starts from the values the flags
+        // have now.
         lastValues.putAll(ldClient.allFlags())
-        ldClient.registerAllFlagsListener { flagKeys -> logChanges(flagKeys) }
+        ldClient.registerAllFlagsListener { flagKeys ->
+            showFlags()
+            logChanges(flagKeys)
+        }
     }
 
     // Tell LaunchDarkly we are now a different shopper. The SDK fetches the
@@ -154,6 +175,7 @@ class Store {
         showEarlyAccess()
         showProducts()
         showContext()
+        showFlags()
     }
 
     // --- Flag: announcementOffer (string) ----------------------------------
@@ -181,11 +203,44 @@ class Store {
         }
     }
 
+    // --- Custom event: add-to-cart -----------------------------------------
+
+    // Sends a custom event to LaunchDarkly. Metrics count these events, so
+    // you can measure what a flag change does to your shoppers.
+    fun addToCart(product: Product) {
+        val ldClient = client() ?: return
+
+        // "add-to-cart" is the event key. A metric in LaunchDarkly listens
+        // for this key. The data is optional and can be any JSON. The SDK
+        // adds the current context to the event.
+        ldClient.trackData("add-to-cart", LDValue.buildObject().put("product", product.name).build())
+
+        val time = DateFormat.getTimeInstance(DateFormat.MEDIUM).format(Date())
+        eventLog.add(0, "$time  add-to-cart: ${product.name}")
+    }
+
     // --- "What LaunchDarkly sees" panel ------------------------------------
 
     fun showContext() {
         val json = JsonSerialization.serialize(buildContext(shopper))
         context = JSONObject(json).toString(2)
+    }
+
+    fun showFlags() {
+        val ldClient = client() ?: return
+
+        // stringVariation() and boolVariation() give only the value. The
+        // detail calls also give the reason for the value, such as which
+        // rule matched.
+        val announcementOffer = ldClient.stringVariationDetail("announcementOffer", "free-shipping")
+        val earlyAccessDrop = ldClient.boolVariationDetail("earlyAccessDrop", false)
+        val memberPricing = ldClient.boolVariationDetail("memberPricing", false)
+
+        flags = listOf(
+            FlagRow("announcementOffer", announcementOffer.value, describeReason(announcementOffer.reason)),
+            FlagRow("earlyAccessDrop", earlyAccessDrop.value.toString(), describeReason(earlyAccessDrop.reason)),
+            FlagRow("memberPricing", memberPricing.value.toString(), describeReason(memberPricing.reason)),
+        )
     }
 
     // `flagKeys` has the key of each flag that has a new value. The SDK
@@ -217,6 +272,21 @@ class Store {
         } catch (e: LaunchDarklyException) {
             null
         }
+    }
+}
+
+// A reason has a kind, and a rule index or an error kind when they apply.
+// The kinds you will see most are:
+//   OFF          the flag is off
+//   FALLTHROUGH  the flag is on, and no rule matched: the default rule
+//   RULE_MATCH   a targeting rule matched
+//   ERROR        the flag could not be evaluated, so you got the fallback
+fun describeReason(reason: EvaluationReason?): String {
+    return when (reason?.kind) {
+        null -> ""
+        EvaluationReason.Kind.RULE_MATCH -> "RULE_MATCH (rule ${reason.ruleIndex + 1})"
+        EvaluationReason.Kind.ERROR -> "ERROR (${reason.errorKind})"
+        else -> reason.kind.toString()
     }
 }
 
