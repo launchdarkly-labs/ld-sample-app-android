@@ -1,176 +1,100 @@
+// ToggleWear Mini: starting the app.
+//
+// What to look for in this file:
+//   1. Reading the mobile key              -> readKey()
+//   2. Starting the SDK with a context     -> startLaunchDarkly()
+//
+// The flags are read in Store.kt. The screen is in StoreScreen.kt.
+
 package com.example.ldsampleappandroid
 
+import android.graphics.Color
 import android.os.Bundle
+import android.util.Log
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.Text
-import androidx.compose.runtime.*
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.tooling.preview.Preview
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import com.example.ldsampleappandroid.ui.theme.LDSampleAppAndroidTheme
-import com.launchdarkly.sdk.*
-import com.launchdarkly.sdk.android.*
+import com.launchdarkly.sdk.android.LDClient
+import com.launchdarkly.sdk.android.LDConfig
 import java.util.Properties
-import java.io.InputStream
+import kotlin.concurrent.thread
+
+// Messages from this app are written to Logcat with this tag.
+const val TAG = "ToggleWear"
+
+// The values the screen shows. There is one Store for the whole app, so it
+// is still there when Android makes a new activity (when the screen turns,
+// for example).
+val store = Store()
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
-        //val ldMobileKey = "mob-0eac32e0-cc41-4f56-8d0f-ceacf23bd9e0"
-        val props = Properties()
-        var inputStream: InputStream? = null
-        try {
-            inputStream = resources.openRawResource(R.raw.secrets)
-            props.load(inputStream)
-        } finally {
-            inputStream?.close() // Ensure the stream is closed
-        }
-
-        val ldMobileKey = props.getProperty("LD_MOBILE_KEY")
-        val ldConfig: LDConfig = LDConfig.Builder(LDConfig.Builder.AutoEnvAttributes.Enabled)
-            .mobileKey(ldMobileKey)
-            .build()
-        val userContext = LDContext.builder("user-018e7bd4-ab96-782e-87b0-b1e32082b481")
-            .kind("user")
-            .name("Miriam Wilson")
-            .set("language", "en")
-            .set("tier", "premium")
-            .set("userId", "mwilson")
-            .set("role", "developer")
-            .set("email", "miriam.wilson@example.com")
-            .build()
-        val devContext = LDContext.builder("device-018e7bd4-ab96-782e-87b0-b1e32082b481")
-            .kind("device")
-            .set("os", "macOS")
-            .set("osVersion", "15.6")
-            .set("model", "MacBook Pro")
-            .set("manufacturer", "Apple")
-            .build()
-        val context = LDContext.multiBuilder()
-            .add(userContext)
-            .add(devContext)
-            .build()
-        LDClient.init(application, ldConfig, context, 0)
-
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableEdgeToEdge(statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT))
+
+        // Start the SDK once, not every time Android makes a new activity.
+        if (!store.started) {
+            store.started = true
+            startLaunchDarkly()
+        }
+
         setContent {
-            LDSampleAppAndroidTheme {
-                ContentView()
+            StoreScreen(store)
+        }
+    }
+
+    private fun startLaunchDarkly() {
+        // The mobile key comes from the secrets.properties file.
+        val mobileKey = readKey("LD_MOBILE_KEY")
+        if (mobileKey == null) {
+            val message = "LD_MOBILE_KEY is not set. Add it to the secrets.properties file."
+            Log.e(TAG, message)
+            store.message = message
+            return
+        }
+
+        // AutoEnvAttributes can add details about the app and the device to
+        // every context. It is off here so that LaunchDarkly sees exactly
+        // the context built in buildContext().
+        val config = LDConfig.Builder(LDConfig.Builder.AutoEnvAttributes.Disabled)
+            .mobileKey(mobileKey)
+            .build()
+
+        // init() waits for the first set of flag values, so it is called on
+        // another thread. The screen is not frozen during the wait, and the
+        // "Shop as" menu is locked until it is over.
+        store.switching = true
+        thread {
+            // Start the SDK. It opens a streaming connection to LaunchDarkly,
+            // and waits up to 5 seconds for the first set of flag values. The
+            // first shopper (Guest) is the context it starts with.
+            val ldClient = LDClient.init(application, config, buildContext(SHOPPERS[0]), 5)
+
+            if (ldClient.isInitialized) {
+                Log.i(TAG, "LaunchDarkly SDK successfully initialized!")
+            } else {
+                Log.e(TAG, "LaunchDarkly SDK failed to initialize. Flags will use fallback values.")
+            }
+
+            runOnUiThread {
+                // Listen for flag changes, then show the values we have now.
+                store.observeFlags()
+                store.switching = false
+                store.showEverything()
             }
         }
     }
-}
 
-@Composable
-fun ContentView() {
-    val client = remember { LDClient.get() }
-    val flag1 = "first-feature"
-    val flag2 = "second-feature"
-    val flag3 = "third-feature"
-
-    var ffFirstColor by remember { mutableStateOf(Color.Red) }
-    var ffSecondColor by remember { mutableStateOf(Color.Red) }
-    var ffThirdColor by remember { mutableStateOf(Color.Red) }
-
-    ffFirstColor = if (client.boolVariation(flag1, false)) Color.Green else Color.Red
-    ffSecondColor = if (client.boolVariation(flag2, false)) Color.Green else Color.Red
-    ffThirdColor = if (client.boolVariation(flag3, false)) Color.Green else Color.Red
-
-    val listener1 = FeatureFlagChangeListener { key ->
-        if (key == flag1) {
-            ffFirstColor = if (client.boolVariation(flag1, false)) Color.Green else Color.Red
+    // Reads a value from app/src/main/res/raw/secrets.properties. The file is
+    // looked up by name, so the app still builds when the file is missing.
+    private fun readKey(name: String): String? {
+        val file = resources.getIdentifier("secrets", "raw", packageName)
+        if (file == 0) {
+            return null
         }
-    }
-    val listener2 = FeatureFlagChangeListener { key ->
-        if (key == flag2) {
-            ffSecondColor = if (client.boolVariation(flag2, false)) Color.Green else Color.Red
-        }
-    }
-    val listener3 = FeatureFlagChangeListener { key ->
-        if (key == flag3) {
-            ffThirdColor = if (client.boolVariation(flag3, false)) Color.Green else Color.Red
-        }
-    }
-
-    client.registerFeatureFlagListener(flag1, listener1)
-    client.registerFeatureFlagListener(flag2, listener2)
-    client.registerFeatureFlagListener(flag3, listener3)
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(16.dp),
-        horizontalAlignment = Alignment.Start
-    ) {
-        Text("LaunchDarkly App", fontSize = 32.sp, fontWeight = FontWeight.Bold)
-
-        Spacer(Modifier.height(12.dp))
-
-        Image(
-            painter = painterResource(id = R.drawable.cityscape), // add cityscape.png to res/drawable
-            contentDescription = "Cityscape",
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(16f / 9f)
-        )
-
-        Spacer(Modifier.height(8.dp))
-
-        FeatureRow(color = ffFirstColor, label = "First Feature")
-        FeatureRow(color = ffSecondColor, label = "Second Feature")
-        FeatureRow(color = ffThirdColor, label = "Third Feature")
-
-        // Hidden crash button analog; keep but not visible
-        Box(modifier = Modifier.height(0.dp)) {
-            Button(onClick = { /* crash action */ }, modifier = Modifier.padding(8.dp)) {
-                Text("Crash Now", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Color.Red)
-            }
-        }
-
-        Spacer(Modifier.weight(1f))
-    }
-}
-
-
-@Composable
-private fun FeatureRow(color: Color, label: String) {
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        // Capsule
-        Box(
-            modifier = Modifier
-                .size(width = 50.dp, height = 16.dp)
-                .clip(RoundedCornerShape(50)) // "capsule" shape
-                .background(color)
-        )
-        Spacer(Modifier.width(12.dp))
-        Text(label, fontSize = 24.sp)
-        Spacer(Modifier.weight(1f))
-    }
-}
-
-@Preview(showBackground = true)
-@Composable
-fun ContentViewPreview() {
-    LDSampleAppAndroidTheme {
-        ContentView()
+        val properties = Properties()
+        resources.openRawResource(file).use { properties.load(it) }
+        return properties.getProperty(name)?.trim()?.ifEmpty { null }
     }
 }
