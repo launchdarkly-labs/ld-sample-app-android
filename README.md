@@ -7,6 +7,11 @@ Compose. There is no server code.
 It is meant for learning, so the code is short and uses the simplest form of
 each SDK call.
 
+<p>
+  <img src="docs/screenshot-store.jpg" width="270" alt="The ToggleWear Mini store on a phone, shopping as Alex Rivera">
+  <img src="docs/screenshot-under-the-hood.jpg" width="270" alt="The Under the hood section, with the context, the flags and the two logs">
+</p>
+
 ## What it shows
 
 | Flag key            | Type    | Evaluated in | What it does                                  |
