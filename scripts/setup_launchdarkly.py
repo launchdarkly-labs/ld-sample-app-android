@@ -7,7 +7,8 @@ This script does the "LaunchDarkly setup" steps in the README for you:
   2. Creates the four segments and their rules.
   3. Creates the three flags, adds their targeting rules and turns them on.
      It also lets mobile apps see the flags.
-  4. Writes the mobile key to the secrets.properties file, which is in
+  4. Creates the metric that counts "add-to-cart" events.
+  5. Writes the mobile key to the secrets.properties file, which is in
      LDSampleAppAndroid/app/src/main/res/raw.
 
 It is safe to run more than once. Anything that already exists is left alone.
@@ -71,6 +72,10 @@ FLAGS = [
         "default": False,
     },
 ]
+
+# The app sends a custom event with this key when a shopper adds a product
+# to the cart. The metric counts those events.
+METRIC = {"name": "Add to cart", "key": "add-to-cart", "event_key": "add-to-cart"}
 
 ENV_FILE = "LDSampleAppAndroid/app/src/main/res/raw/secrets.properties"
 EXAMPLE_FILE = "LDSampleAppAndroid/app/src/main/res/raw/secretsexample.properties"
@@ -272,6 +277,27 @@ def ensure_flag(api, project_key, environment_key, flag):
     print(f"Flag {flag['key']}: ready and turned on")
 
 
+def ensure_metric(api, project_key, metric):
+    path = f"/api/v2/metrics/{project_key}"
+    status, _ = api.request("GET", f"{path}/{metric['key']}")
+    if status == 200:
+        print(f"Metric {metric['key']}: already exists")
+        return
+    api.request(
+        "POST",
+        path,
+        {
+            "name": metric["name"],
+            "key": metric["key"],
+            "description": "Counts how often a shopper adds a product to the cart.",
+            "kind": "custom",
+            "eventKey": metric["event_key"],
+            "isNumeric": False,
+        },
+    )
+    print(f"Metric {metric['key']}: created")
+
+
 def write_env_file(environment, overwrite):
     """Writes the mobile key to secrets.properties. The key is never printed."""
     content = f"LD_MOBILE_KEY={environment['mobileKey']}\n"
@@ -330,6 +356,7 @@ def main():
         ensure_segment(api, args.project, args.environment, segment)
     for flag in FLAGS:
         ensure_flag(api, args.project, args.environment, flag)
+    ensure_metric(api, args.project, METRIC)
     write_env_file(environment, args.overwrite_env)
 
     print(f"\nDone. LaunchDarkly is set up in project {args.project}, environment {args.environment}.")

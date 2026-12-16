@@ -57,8 +57,12 @@ class MainActivity : ComponentActivity() {
         // AutoEnvAttributes can add details about the app and the device to
         // every context. It is off here so that LaunchDarkly sees exactly
         // the context built in buildContext().
+        //
+        // evaluationReasons asks LaunchDarkly to also send the reason for
+        // each flag value. The SDK leaves reasons out unless you ask.
         val config = LDConfig.Builder(LDConfig.Builder.AutoEnvAttributes.Disabled)
             .mobileKey(mobileKey)
+            .evaluationReasons(true)
             .build()
 
         // init() waits for the first set of flag values, so it is called on
